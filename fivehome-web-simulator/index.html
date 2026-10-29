@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIVE HOME 웹 시뮬레이터</title>
+<style>
+  :root {
+    --bg: #f4f2ee; --panel: #ffffff; --line: #e3dfd8; --text: #23211e; --muted: #77716a;
+    --accent: #2f6fdf; --ok: #1f8a4c; --bad: #c4372f; --chip: #f1eee9;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  .app { display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
+  #view { position: relative; min-height: 320px; }
+  #view canvas { display: block; width: 100%; height: 100%; }
+  .badge { position: absolute; left: 16px; top: 16px; background: rgba(255,255,255,.88); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-weight: 600; }
+  .badge small { display: block; font-weight: 400; color: var(--muted); }
+  aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 16px; }
+  h2 { font-size: 13px; letter-spacing: .02em; color: var(--muted); margin: 18px 0 8px; font-weight: 600; }
+  h2:first-child { margin-top: 0; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  input[type=text], textarea { width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: 13px ui-monospace, Menlo, Consolas, monospace; background: #fff; color: var(--text); }
+  textarea { height: 110px; resize: vertical; }
+  button { border: 1px solid var(--line); background: var(--chip); color: var(--text); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: #c9c3ba; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #bbb; }
+  .dot.on { background: var(--ok); }
+  .states { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .card b { display: block; font-size: 13px; }
+  .card span { color: var(--muted); font-size: 12px; }
+  .card.on { border-color: #b9d3fb; background: #f3f8ff; }
+  .tests { display: flex; flex-wrap: wrap; gap: 5px; }
+  .tests .grp { width: 100%; font-size: 12px; color: var(--muted); margin-top: 4px; }
+  #log { font: 12px ui-monospace, Menlo, Consolas, monospace; background: #faf9f7; border: 1px solid var(--line); border-radius: 8px; padding: 8px; height: 220px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+  #log .in { color: var(--accent); } #log .out { color: var(--ok); } #log .err { color: var(--bad); } #log .sys { color: var(--muted); }
+  @media (max-width: 860px) {
+    .app { grid-template-columns: 1fr; grid-template-rows: 55vh auto; height: auto; }
+    aside { border-left: 0; border-top: 1px solid var(--line); }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div class="app">
+  <div id="view">
+    <div class="badge">FIVE HOME 가상 원룸<small id="version">state_version 0</small></div>
+  </div>
+  <aside>
+    <h2>백엔드 연결 (WebSocket)</h2>
+    <div class="row">
+      <input id="wsUrl" type="text" value="ws://localhost:8765">
+      <button id="connectBtn" class="primary">연결</button>
+    </div>
+    <div class="status"><span id="wsDot" class="dot"></span><span id="wsText">연결 안 됨</span></div>
+
+    <h2>기기 상태</h2>
+    <div class="states" id="states"></div>
+
+    <h2>테스트 명령 (로컬 적용, 백엔드로 보내지 않음)</h2>
+    <div class="tests" id="tests"></div>
+
+    <h2>JSON 직접 입력</h2>
+    <textarea id="jsonIn"></textarea>
+    <div class="row" style="margin-top:6px"><button id="applyJson">적용</button></div>
+
+    <h2>로그</h2>
+    <div id="log"></div>
+  </aside>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ================= LOGIC (개발문서 4.3절 API04/API05 규격) ================= */
+const SCHEMA_VERSION = '1.0';
+const OBJECTS = { 1: 'light', 2: 'ac', 3: 'blind', 4: 'tv' };
+
+// 단일 기능(온도·볼륨 등)을 바꾸면 전원도 켤지 여부. 팀 규칙이 정해지면 여기만 바꾸면 됨.
+const SPECIAL_TURNS_ON = true;
+
+const SPECIAL = {
+  '2:1': { key: 'temperature', label: '에어컨 온도', min: 16, max: 30 },
+  '2:2': { key: 'fan',         label: '에어컨 풍량', min: 1,  max: 4 },
+  '2:3': { key: 'mode',        label: '에어컨 운전모드', min: 1, max: 3 },
+  '3:1': { key: 'position',    label: '블라인드 개방률', min: 0, max: 100 },
+  '4:1': { key: 'volume',      label: 'TV 볼륨', min: 0,  max: 100 },
+  '4:2': { key: 'channel',     label: 'TV 채널', min: 1,  max: 999 },
+};
+
+const SCENES = {
+  1: [ // 외출
+    { object: 1, changes: { power: false } },
+    { object: 2, changes: { power: false } },
+    { object: 4, changes: { power: false } },
+    { object: 3, changes: { position: 0 } },
+  ],
+  2: [ // 수면: 에어컨 25℃, 풍량 2
+    { object: 1, changes: { power: false } },
+    { object: 4, changes: { power: false } },
+    { object: 3, changes: { position: 0 } },
+    { object: 2, changes: { power: true, temperature: 25, fan: 2 } },
+  ],
+  3: [ // 영화
+    { object: 4, changes: { power: true } },
+    { object: 3, changes: { position: 0 } },
+    { object: 1, changes: { power: false } },
+  ],
+};
+
+const state = {
+  light: { power: false },
+  ac:    { power: false, temperature: 24, fan: 2, mode: 1 },
+  blind: { position: 100 },
+  tv:    { power: false, volume: 20, channel: 1 },
+};
+let stateVersion = 0;
+const handled = new Map(); // request_id -> 보낸 apply_result (중복 실행 방지)
+
+function fail(code, message) { const e = new Error(message); e.code = code; throw e; }
+
+function checkArgs(args, keys) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) fail('INVALID_ARGUMENT', 'arguments 객체가 없음');
+  const given = Object.keys(args);
+  if (given.length !== keys.length || !keys.every(k => given.includes(k)))
+    fail('INVALID_ARGUMENT', `인자는 ${keys.join(', ')}만 허용 (받음: ${given.join(', ') || '없음'})`);
+  for (const k of keys) if (!Number.isInteger(args[k])) fail('INVALID_ARGUMENT', `${k}는 정수여야 함`);
+}
+
+// 명령을 검증하고 "기기별 변경 목록"으로 바꾼다. 하나라도 틀리면 아무것도 적용하지 않는다.
+function planCommand(command) {
+  if (!command || typeof command !== 'object') fail('INVALID_COMMAND', 'command가 없음');
+  const fn = command.function, args = command.arguments;
+
+  if (fn === 'control_device') {
+    checkArgs(args, ['object', 'type']);
+    const { object, type } = args;
+    if (!OBJECTS[object]) fail('INVALID_ARGUMENT', `object=${object}: 지원하지 않는 기기`);
+    if (type !== 1 && type !== 2) fail('INVALID_ARGUMENT', `type=${type}: 1(ON/열기) 또는 2(OFF/닫기)만 가능`);
+    if (object === 3) return [{ object, changes: { position: type === 1 ? 100 : 0 } }];
+    return [{ object, changes: { power: type === 1 } }];
+  }
+
+  if (fn === 'control_special_feature') {
+    checkArgs(args, ['object', 'type', 'value']);
+    const { object, type, value } = args;
+    if (!OBJECTS[object]) fail('INVALID_ARGUMENT', `object=${object}: 지원하지 않는 기기`);
+    const spec = SPECIAL[`${object}:${type}`];
+    if (!spec) fail('INVALID_ARGUMENT', `object=${object}, type=${type} 조합은 없음`);
+    if (value < spec.min || value > spec.max) fail('INVALID_ARGUMENT', `${spec.label} 범위: ${spec.min}–${spec.max} (받음: ${value})`);
+    const changes = { [spec.key]: value };
+    if (SPECIAL_TURNS_ON && (object === 2 || object === 4)) changes.power = true;
+    return [{ object, changes }];
+  }
+
+  if (fn === 'run_scene') {
+    checkArgs(args, ['scene']);
+    const steps = SCENES[args.scene];
+    if (!steps) fail('INVALID_ARGUMENT', `scene=${args.scene}: 1(외출)·2(수면)·3(영화)만 가능`);
+    return steps;
+  }
+
+  fail('INVALID_COMMAND', `지원하지 않는 function: ${fn}`);
+}
+
+// apply_command 메시지 하나를 처리하고 apply_result를 돌려준다. 다른 type이면 null.
+function handleMessage(msg) {
+  if (!msg || msg.type !== 'apply_command') return null;
+  const id = msg.request_id;
+  if (typeof id !== 'string' || !id) return null; // request_id 없이는 회신할 곳이 없음
+  if (handled.has(id)) return handled.get(id);    // DUPLICATE_REQUEST: 다시 실행하지 않고 기존 결과 회신
+
+  let result;
+  try {
+    if (msg.schema_version !== SCHEMA_VERSION) fail('INVALID_COMMAND', `schema_version 불일치 (받음: ${msg.schema_version})`);
+    const steps = planCommand(msg.command);
+    for (const s of steps) Object.assign(state[OBJECTS[s.object]], s.changes);
+    stateVersion += 1;
+    result = {
+      type: 'apply_result', schema_version: SCHEMA_VERSION, request_id: id,
+      success: true, state_version: stateVersion,
+      device_results: steps.map(s => ({ object: s.object, success: true, state: { ...state[OBJECTS[s.object]] } })),
+    };
+  } catch (e) {
+    result = {
+      type: 'apply_result', schema_version: SCHEMA_VERSION, request_id: id,
+      success: false, state_version: stateVersion, device_results: [],
+      error_code: e.code || 'APPLY_FAILED', message: e.message,
+    };
+  }
+  handled.set(id, result);
+  return result;
+}
+/* ================= END LOGIC ================= */
+
+/* ---------- 3D 장면 ---------- */
+const view = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+view.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1d1f24);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+camera.position.set(5.2, 4.2, 6.2);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(-0.4, 1.2, -0.6);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.49;
+controls.update();
+
+const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...extra });
+function box(w, h, d, material, x, y, z, parent = scene) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; parent.add(m); return m;
+}
+
+// 방 (6 x 3 x 6)
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), mat(0xc8b79c));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+box(6, 3, 0.1, mat(0xe9e4dc), 0, 1.5, -3.05);                 // 뒤 벽
+const leftWallMat = mat(0xe4dfd6);
+box(0.1, 3, 2.0, leftWallMat, -3.05, 1.5, -2.0);              // 왼쪽 벽 (창문 주변)
+box(0.1, 3, 2.0, leftWallMat, -3.05, 1.5, 2.0);
+box(0.1, 0.9, 2.0, leftWallMat, -3.05, 0.45, 0);
+box(0.1, 0.7, 2.0, leftWallMat, -3.05, 2.65, 0);
+box(2.4, 0.04, 1.6, mat(0x9fb4c7), 0.6, 0.02, 0.6);           // 러그
+
+// 창문 (왼쪽 벽, 높이 0.9~2.3)
+const WIN = { top: 2.3, bottom: 0.9, width: 2.0 };
+const sky = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.4), new THREE.MeshBasicMaterial({ color: 0x9cc8f0 }));
+sky.position.set(-3.08, 1.6, 0); sky.rotation.y = Math.PI / 2; scene.add(sky);
+const frameMat = mat(0xf7f5f1);
+box(0.12, 0.06, 2.1, frameMat, -3.0, WIN.top + 0.03, 0);
+box(0.12, 0.06, 2.1, frameMat, -3.0, WIN.bottom - 0.03, 0);
+const sunLight = new THREE.DirectionalLight(0xfff1d6, 1.2);
+sunLight.position.set(-6, 3.5, 0.5); sunLight.target.position.set(0, 0, 0);
+sunLight.castShadow = true; scene.add(sunLight, sunLight.target);
+
+// 블라인드: 슬랫이 위로 모이면서 열림
+const blind = new THREE.Group(); scene.add(blind);
+const SLATS = 16;
+const slatMat = mat(0xf2ede4);
+const slats = Array.from({ length: SLATS }, () => box(0.03, 0.085, 2.0, slatMat, -2.94, 0, 0, blind));
+box(0.08, 0.08, 2.1, frameMat, -2.94, WIN.top + 0.02, 0, blind);
+let blindShown = state.blind.position;
+
+// 천장 조명
+const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.08, 32), mat(0xfafafa, { emissive: 0xfff3d1, emissiveIntensity: 0 }));
+lamp.position.set(0, 2.96, 0); scene.add(lamp);
+const lampLight = new THREE.PointLight(0xffe7bf, 0, 12, 1.2);
+lampLight.position.set(0, 2.7, 0); lampLight.castShadow = true; scene.add(lampLight);
+scene.add(new THREE.AmbientLight(0xffffff, 0.18));
+let lampShown = 0;
+
+// 캔버스 텍스처 화면
+function screen(w, h, px = 256) {
+  const canvas = document.createElement('canvas');
+  canvas.width = px; canvas.height = Math.round(px * h / w);
+  const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex }));
+  return { canvas, ctx: canvas.getContext('2d'), tex, mesh };
+}
+
+// 에어컨 (뒤 벽 오른쪽 위)
+const acBody = box(1.5, 0.42, 0.28, mat(0xf8f8f6, { roughness: 0.4 }), 1.6, 2.45, -2.85);
+const acScreen = screen(0.5, 0.16, 256);
+acScreen.mesh.position.set(1.6, 2.47, -2.705); scene.add(acScreen.mesh);
+const AIR = 140;
+const airGeo = new THREE.BufferGeometry();
+const airPos = new Float32Array(AIR * 3), airLife = new Float32Array(AIR);
+airGeo.setAttribute('position', new THREE.BufferAttribute(airPos, 3));
+const airMat = new THREE.PointsMaterial({ size: 0.05, color: 0x7cc4ff, transparent: true, opacity: 0.7, depthWrite: false });
+const air = new THREE.Points(airGeo, airMat); scene.add(air);
+function resetAir(i) {
+  airPos[i * 3] = 1.6 + (Math.random() - 0.5) * 1.3;
+  airPos[i * 3 + 1] = 2.25;
+  airPos[i * 3 + 2] = -2.68;
+  airLife[i] = Math.random();
+}
+for (let i = 0; i < AIR; i++) resetAir(i);
+
+// TV (뒤 벽 왼쪽) + 거실장
+box(2.0, 0.45, 0.45, mat(0x6b5440), -1.0, 0.225, -2.75);
+box(1.7, 1.0, 0.06, mat(0x15161a, { roughness: 0.3 }), -1.0, 1.35, -2.92);
+const tvScreen = screen(1.6, 0.9, 512);
+tvScreen.mesh.position.set(-1.0, 1.35, -2.885); scene.add(tvScreen.mesh);
+const tvGlow = new THREE.PointLight(0x6fa8ff, 0, 4, 2); tvGlow.position.set(-1.0, 1.35, -2.4); scene.add(tvGlow);
+
+// 소파
+const sofaMat = mat(0x5d6b7a);
+box(2.2, 0.42, 0.9, sofaMat, -0.6, 0.21, 1.9);
+box(2.2, 0.6, 0.22, sofaMat, -0.6, 0.6, 2.3);
+box(0.22, 0.55, 0.9, sofaMat, -1.7, 0.42, 1.9);
+box(0.22, 0.55, 0.9, sofaMat, 0.5, 0.42, 1.9);
+
+const MODE_NAME = { 1: '냉방', 2: '난방', 3: '제습' };
+const FAN_NAME = { 1: '약', 2: '중', 3: '강', 4: '자동' };
+const MODE_COLOR = { 1: 0x7cc4ff, 2: 0xffa36b, 3: 0x7fe0c9 };
+
+function drawAC() {
+  const { ctx, canvas, tex } = acScreen, s = state.ac;
+  ctx.fillStyle = '#10141a'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textBaseline = 'middle';
+  if (!s.power) {
+    ctx.fillStyle = '#4a4f57'; ctx.font = 'bold 30px sans-serif'; ctx.fillText('OFF', 18, canvas.height / 2);
+  } else {
+    ctx.fillStyle = '#' + MODE_COLOR[s.mode].toString(16).padStart(6, '0');
+    ctx.font = 'bold 46px sans-serif'; ctx.fillText(`${s.temperature}°`, 14, canvas.height / 2);
+    ctx.font = '22px sans-serif'; ctx.fillStyle = '#d8dee6';
+    ctx.fillText(MODE_NAME[s.mode], 130, canvas.height * 0.33);
+    ctx.fillText(`풍량 ${FAN_NAME[s.fan]}`, 130, canvas.height * 0.7);
+  }
+  tex.needsUpdate = true;
+  airMat.color.setHex(MODE_COLOR[s.mode]);
+}
+
+function drawTV() {
+  const { ctx, canvas, tex } = tvScreen, s = state.tv, W = canvas.width, H = canvas.height;
+  if (!s.power) { ctx.fillStyle = '#050506'; ctx.fillRect(0, 0, W, H); tex.needsUpdate = true; return; }
+  const hue = (s.channel * 47) % 360;
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, `hsl(${hue},55%,38%)`); g.addColorStop(1, `hsl(${(hue + 60) % 360},60%,18%)`);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#fff'; ctx.textBaseline = 'top';
+  ctx.font = 'bold 64px sans-serif'; ctx.fillText(`CH ${s.channel}`, 28, 24);
+  ctx.font = '26px sans-serif'; ctx.fillText(`볼륨 ${s.volume}`, 28, H - 62);
+  ctx.fillStyle = 'rgba(255,255,255,.25)'; ctx.fillRect(160, H - 50, W - 200, 12);
+  ctx.fillStyle = '#fff'; ctx.fillRect(160, H - 50, (W - 200) * s.volume / 100, 12);
+  tex.needsUpdate = true;
+  tvGlow.color.setHSL(hue / 360, 0.6, 0.6);
+}
+
+function layoutBlind(pos) {
+  const full = WIN.top - WIN.bottom;            // 1.4
+  const cover = full * (1 - pos / 100);          // 가려진 높이
+  const gap = Math.max(0.018, cover / SLATS);
+  slats.forEach((sl, i) => { sl.position.y = WIN.top - 0.05 - i * gap; });
+  sunLight.intensity = 0.15 + 1.2 * (pos / 100);
+}
+
+function refreshScene() { drawAC(); drawTV(); }
+
+/* ---------- 패널 ---------- */
+const $ = id => document.getElementById(id);
+function renderStates() {
+  const s = state;
+  const cards = [
+    ['조명 (1)', s.light.power, s.light.power ? '켜짐' : '꺼짐'],
+    ['에어컨 (2)', s.ac.power, s.ac.power ? `${s.ac.temperature}℃ · ${MODE_NAME[s.ac.mode]} · 풍량 ${FAN_NAME[s.ac.fan]}` : `꺼짐 (설정 ${s.ac.temperature}℃)`],
+    ['블라인드 (3)', s.blind.position > 0, `개방률 ${s.blind.position}%`],
+    ['TV (4)', s.tv.power, s.tv.power ? `CH ${s.tv.channel} · 볼륨 ${s.tv.volume}` : '꺼짐'],
+  ];
+  $('states').innerHTML = cards.map(([name, on, text]) => `<div class="card${on ? ' on' : ''}"><b>${name}</b><span>${text}</span></div>`).join('');
+  $('version').textContent = `state_version ${stateVersion}`;
+}
+
+function log(kind, label, obj) {
+  const el = document.createElement('div');
+  el.className = kind;
+  const t = new Date().toLocaleTimeString('ko-KR', { hour12: false });
+  el.textContent = `[${t}] ${label}${obj ? ' ' + JSON.stringify(obj) : ''}`;
+  $('log').prepend(el);
+}
+
+function process(msg, source) {
+  log('in', source === 'ws' ? '받음' : '로컬', msg);
+  const result = handleMessage(msg);
+  if (!result) { log('sys', 'apply_command가 아니거나 request_id가 없어 무시함'); return; }
+  log(result.success ? 'out' : 'err', result.success ? '적용 결과' : `적용 거부 ${result.error_code}`, result);
+  if (source === 'ws' && ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(result));
+  renderStates(); refreshScene();
+}
+
+let seq = 0;
+const cmd = (fn, args) => ({
+  type: 'apply_command', schema_version: SCHEMA_VERSION,
+  request_id: `local-${Date.now()}-${++seq}`, command: { function: fn, arguments: args },
+});
+const dev = (object, type) => cmd('control_device', { object, type });
+const sp = (object, type, value) => cmd('control_special_feature', { object, type, value });
+const TESTS = [
+  ['조명', [['켜기', () => dev(1, 1)], ['끄기', () => dev(1, 2)]]],
+  ['에어컨', [['켜기', () => dev(2, 1)], ['끄기', () => dev(2, 2)], ['23℃', () => sp(2, 1, 23)], ['풍량 강', () => sp(2, 2, 3)], ['냉방', () => sp(2, 3, 1)], ['난방', () => sp(2, 3, 2)], ['제습', () => sp(2, 3, 3)]]],
+  ['블라인드', [['열기', () => dev(3, 1)], ['닫기', () => dev(3, 2)], ['50%', () => sp(3, 1, 50)], ['20%', () => sp(3, 1, 20)]]],
+  ['TV', [['켜기', () => dev(4, 1)], ['끄기', () => dev(4, 2)], ['볼륨 30', () => sp(4, 1, 30)], ['채널 7', () => sp(4, 2, 7)], ['채널 999', () => sp(4, 2, 999)]]],
+  ['상황 모드', [['외출', () => cmd('run_scene', { scene: 1 })], ['수면', () => cmd('run_scene', { scene: 2 })], ['영화', () => cmd('run_scene', { scene: 3 })]]],
+  ['거부되어야 하는 명령', [['온도 35℃', () => sp(2, 1, 35)], ['object=-1', () => dev(-1, 1)], ['채널 1000', () => sp(4, 2, 1000)], ['키 추가', () => cmd('control_device', { object: 1, type: 1, value: 3 })]]],
+];
+const testsEl = $('tests');
+for (const [group, items] of TESTS) {
+  const g = document.createElement('div'); g.className = 'grp'; g.textContent = group; testsEl.appendChild(g);
+  for (const [label, make] of items) {
+    const b = document.createElement('button'); b.textContent = label;
+    b.onclick = () => { const m = make(); $('jsonIn').value = JSON.stringify(m, null, 2); process(m, 'local'); };
+    testsEl.appendChild(b);
+  }
+}
+$('jsonIn').value = JSON.stringify(sp(2, 1, 23), null, 2);
+$('applyJson').onclick = () => {
+  let m;
+  try { m = JSON.parse($('jsonIn').value); } catch { log('err', 'JSON 문법 오류'); return; }
+  process(m, 'local');
+};
+
+/* ---------- WebSocket ---------- */
+let ws = null;
+try { const saved = localStorage.getItem('fivehome.ws'); if (saved) $('wsUrl').value = saved; } catch {}
+const qp = new URLSearchParams(location.search).get('ws'); if (qp) $('wsUrl').value = qp;
+
+function setConn(on, text) { $('wsDot').classList.toggle('on', on); $('wsText').textContent = text; $('connectBtn').textContent = on ? '끊기' : '연결'; }
+$('connectBtn').onclick = () => {
+  if (ws) { ws.close(); return; }
+  const url = $('wsUrl').value.trim();
+  try { localStorage.setItem('fivehome.ws', url); } catch {}
+  try { ws = new WebSocket(url); } catch (e) { log('err', `주소 오류: ${e.message}`); ws = null; return; }
+  setConn(false, '연결 중…');
+  ws.onopen = () => { setConn(true, `연결됨 ${url}`); log('sys', '백엔드 연결됨'); };
+  ws.onmessage = e => {
+    let m;
+    try { m = JSON.parse(e.data); } catch { log('err', 'JSON 파싱 오류', e.data); return; }
+    process(m, 'ws');
+  };
+  ws.onclose = () => { setConn(false, '연결 끊김'); log('sys', '백엔드 연결 종료'); ws = null; };
+  ws.onerror = () => log('err', 'WebSocket 오류 (주소·서버 실행 여부 확인)');
+};
+
+/* ---------- 렌더 루프 ---------- */
+function resize() {
+  const w = view.clientWidth, h = view.clientHeight;
+  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(view);
+
+const clock = new THREE.Clock();
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  blindShown += (state.blind.position - blindShown) * Math.min(1, dt * 4);
+  layoutBlind(blindShown);
+  lampShown += ((state.light.power ? 1 : 0) - lampShown) * Math.min(1, dt * 6);
+  lampLight.intensity = lampShown * 18;
+  lamp.material.emissiveIntensity = lampShown * 1.4;
+  tvGlow.intensity = state.tv.power ? 1.6 : 0;
+
+  air.visible = state.ac.power;
+  if (state.ac.power) {
+    const speed = ({ 1: 0.5, 2: 0.9, 3: 1.4, 4: 1.0 })[state.ac.fan];
+    for (let i = 0; i < AIR; i++) {
+      airLife[i] += dt * speed * 0.6;
+      if (airLife[i] > 1) { resetAir(i); airLife[i] = 0; }
+      airPos[i * 3 + 1] -= dt * speed * 0.55;
+      airPos[i * 3 + 2] += dt * speed * 1.3;
+    }
+    airGeo.attributes.position.needsUpdate = true;
+  }
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+
+renderStates(); refreshScene(); resize(); tick();
+log('sys', '시뮬레이터 준비됨. 테스트 버튼을 누르거나 백엔드에 연결하세요.');
+</script>
+</body>
+</html>
