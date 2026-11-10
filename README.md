@@ -48,10 +48,34 @@ python mock_backend.py
 
 - `control_device(object, type)`: type 1 = ON/열기, 2 = OFF/닫기
 - `control_special_feature(object, type, value)`: 위 표의 값
-- `run_scene(scene)`: 1 외출 / 2 수면(에어컨 25℃, 풍량 2) / 3 영화
+- `run_scene(scene)`: 1 외출 / 2 수면(에어컨 25℃, 풍량 2) / 3 영화 / 4 귀가 / 5 기상
+
+| 장면 | 조명 | 에어컨 | 블라인드 | TV |
+| --- | --- | --- | --- | --- |
+| 4 귀가 | 켜기 | 켜기 (온도·풍량은 마지막 값) | 닫기 0% | 그대로 |
+| 5 기상 | 켜기 | 그대로 | 열기 100% | 켜기 |
+
+온도·볼륨 같은 값을 바꾸면 꺼져 있던 기기 전원도 켭니다 (11-05 회의 결정).
 
 규격에 맞지 않는 명령은 적용하지 않고 `success:false`와 `error_code`(`INVALID_ARGUMENT`, `INVALID_COMMAND`)로 회신합니다.
 이미 처리한 `request_id`는 다시 실행하지 않고 처음 결과를 그대로 보냅니다.
+
+## 연결할 때 백엔드 상태로 맞추기 (`state_sync`)
+
+11-05 회의에서 기기 상태는 백엔드가 저장하기로 했습니다. 웹은 아래 메시지를 받으면 3D 화면과 패널을 그 상태로 바로 맞춥니다.
+백엔드가 웹 연결 직후 한 번 보내 주면 됩니다. **메시지 이름과 형식은 웹 쪽 제안이라 백엔드 담당과 확정이 필요합니다.**
+
+```json
+{"type":"state_sync","schema_version":"1.0","state_version":12,
+ "devices":{"1":{"power":true},
+            "2":{"power":true,"temperature":23,"fan":2,"mode":1},
+            "3":{"position":50},
+            "4":{"power":false,"volume":20,"channel":7}}}
+```
+
+- `devices`의 키는 object 번호(문자열)이고, 백엔드 `device_state`를 그대로 보내면 됩니다.
+- 모르는 기기·필드, 범위 밖 값은 무시합니다. 빠진 기기는 웹의 현재 값을 유지합니다.
+- `state_version`을 이어받아서, 웹을 새로고침한 뒤에도 백엔드보다 낮은 버전의 결과를 보내지 않습니다.
 
 ## 원룸 꾸미기 탭
 
@@ -63,5 +87,8 @@ python mock_backend.py
 
 ## 팀 확인 필요
 
-- [ ] 단일 기능(온도·볼륨 등) 변경 시 전원도 켤지 (현재: 켬, 코드의 `SPECIAL_TURNS_ON`)
-- [ ] 블라인드 상태 필드 이름: 웹은 개발문서 표 3의 `position`을 쓰고, 백엔드 시험 코드(`tests/fake_clients.py`)는 `openness`를 씀. 하나로 통일 필요
+- [ ] `state_sync` 메시지 이름과 형식 (백엔드 담당과 확정)
+- [ ] 귀가 때 에어컨 온도·풍량 (현재: 마지막 값 유지)
+- [ ] 수면 모드 에어컨 설정 (현재: 켜기, 25℃, 풍량 중)
+- [x] 값을 바꾸면 전원도 켬 (11-05 회의 확정, `SPECIAL_TURNS_ON = true`)
+- [x] 블라인드 상태 이름 `position`으로 통일 (백엔드 커밋 3619a15)
