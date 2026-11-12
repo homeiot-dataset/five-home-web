@@ -24,7 +24,13 @@
     <div class="stage-head">
       <div><div class="brand">FIVE HOME</div><h1>김서연의 원룸</h1></div>
       <div class="stage-meta">
-        <div class="conn"><span class="dot" id="viewDot"></span><span id="viewConn">백엔드 연결 안 됨</span></div>
+        <button class="conn" id="connPill" aria-expanded="false" aria-controls="connBox" title="누르면 백엔드 주소를 바꿀 수 있어요"><span class="dot" id="viewDot"></span><span id="viewConn">백엔드 연결 안 됨</span></button>
+        <form class="conn-box" id="connBox" hidden>
+          <label for="wsUrl">백엔드 주소</label>
+          <input id="wsUrl" type="text" value="ws://localhost:8765/web" spellcheck="false" autocomplete="off">
+          <div class="conn-row"><button type="submit" class="solid">연결</button><button type="button" id="connClose">닫기</button></div>
+          <p id="wsText">연결 안 됨</p>
+        </form>
         <div id="version">상태 버전 0</div>
       </div>
     </div>
@@ -46,20 +52,10 @@
     </div>
     <div class="tabpanel" id="tab-sim">
     <div class="block">
-      <h2>백엔드 연결</h2>
-      <div class="row">
-        <input id="wsUrl" type="text" value="ws://localhost:8765/web" aria-label="백엔드 주소">
-        <button id="connectBtn" class="solid">연결</button>
-      </div>
-      <div class="status"><span id="wsDot" class="dot"></span><span id="wsText">연결 안 됨: 아래 버튼으로 웹만 따로 시험할 수 있어요</span></div>
-    </div>
-
-    <div class="block">
       <div class="row" style="justify-content: space-between">
         <h2>기기</h2>
         <label class="note row" style="gap:6px; cursor:pointer"><input type="checkbox" id="autoFocus" checked> 바뀐 기기 확대</label>
       </div>
-      <p class="note">여기서 누르는 버튼은 웹 안에서만 적용되고 백엔드로 보내지 않아요.</p>
       <div class="devices" id="devices"></div>
     </div>
 
@@ -68,23 +64,6 @@
       <div class="scenes" id="scenes"></div>
     </div>
 
-    <div class="block">
-      <details>
-        <summary>잘못된 명령 시험</summary>
-        <p class="note" style="margin-bottom:8px">규격에 맞지 않는 명령은 적용하지 않고 거부해야 해요.</p>
-        <div class="bad-tests" id="badTests"></div>
-      </details>
-      <details>
-        <summary>JSON 직접 보내기</summary>
-        <textarea id="jsonIn" aria-label="apply_command JSON"></textarea>
-        <div class="row" style="margin-top:8px"><button id="applyJson">이 JSON 적용</button></div>
-      </details>
-    </div>
-
-    <div class="block">
-      <h2>메시지 기록</h2>
-      <div id="log" aria-live="polite"></div>
-    </div>
     </div>
     <div class="tabpanel" id="tab-deco" hidden>
       <div class="block">
@@ -802,7 +781,7 @@ let seq = 0;
 const cmd = (fn, args) => ({ type: 'apply_command', schema_version: SCHEMA_VERSION, request_id: `local-${Date.now()}-${++seq}`, command: { function: fn, arguments: args } });
 const dev = (object, type) => cmd('control_device', { object, type });
 const sp = (object, type, value) => cmd('control_special_feature', { object, type, value });
-const send = m => { $('jsonIn').value = JSON.stringify(m, null, 2); process(m, 'local'); };
+const send = m => process(m, 'local');
 
 const ICONS = {
   1: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
@@ -847,13 +826,6 @@ const SCENE_DESC = { 1: '모두 끄고 블라인드 닫기', 2: '에어컨 25℃
 $('scenes').innerHTML = [1, 2, 3, 4, 5].map(s => `<button data-s="${s}"><b>${SCENE_NAME[s]}</b><span>${SCENE_DESC[s]}</span></button>`).join('');
 $('scenes').onclick = e => { const b = e.target.closest('button'); if (b) send(cmd('run_scene', { scene: +b.dataset.s })); };
 
-const BAD = [
-  ['온도 35℃', () => sp(2, 1, 35)], ['object=-1', () => dev(-1, 1)], ['채널 1000', () => sp(4, 2, 1000)],
-  ['인자 추가', () => cmd('control_device', { object: 1, type: 1, value: 3 })], ['없는 장면', () => cmd('run_scene', { scene: 9 })],
-];
-$('badTests').innerHTML = BAD.map(([t], i) => `<button data-i="${i}">${t}</button>`).join('');
-$('badTests').onclick = e => { const b = e.target.closest('button'); if (b) send(BAD[+b.dataset.i][1]()); };
-
 const press = (el, v) => el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.v === v)));
 function renderPanel() {
   const s = state;
@@ -887,12 +859,10 @@ function showCaption(main, sub, bad) {
   clearTimeout(capTimer); capTimer = setTimeout(() => c.classList.remove('show'), 4200);
 }
 
+// 시연 화면에는 메시지 기록을 두지 않는다. 확인이 필요하면 브라우저 개발자 도구(F12) 콘솔에서 본다.
 function log(kind, label, obj) {
-  const el = document.createElement('div');
-  el.className = kind;
   const t = new Date().toLocaleTimeString('ko-KR', { hour12: false });
-  el.textContent = `[${t}] ${label}${obj ? ' ' + JSON.stringify(obj) : ''}`;
-  $('log').prepend(el);
+  (kind === 'err' ? console.warn : console.log)(`[FIVE HOME ${t}] ${label}`, obj ?? '');
 }
 
 function process(msg, source) {
@@ -930,13 +900,6 @@ function process(msg, source) {
     showCaption('적용하지 않음', `${result.error_code}: ${result.message}`, true);
   }
 }
-
-$('jsonIn').value = JSON.stringify(sp(2, 1, 23), null, 2);
-$('applyJson').onclick = () => {
-  let m;
-  try { m = JSON.parse($('jsonIn').value); } catch { log('err', 'JSON 문법 오류: 따옴표와 쉼표를 확인하세요'); return; }
-  process(m, 'local');
-};
 
 /* ---------- 가구 옮기기 (클릭 드래그) ---------- */
 const UP = new THREE.Vector3(0, 1, 0);
@@ -1528,27 +1491,48 @@ try { if (sessionStorage.getItem('fivehome.tab') === 'deco') showTab('deco'); } 
 try { if (new URLSearchParams(location.search).has('debug')) window.__fh = { doorItem, doorState, WIN, camera, canvasEl, movable }; } catch {}
 
 /* ---------- 백엔드 연결 (연결·재연결 코드는 core/backend.js, 여기는 화면 표시만) ---------- */
+// 주소 순서: 주소창 ?ws= > 이 브라우저에 저장된 주소 > 기본값. 열자마자 자동 연결하고, 끊기면 3초마다 다시 연결한다.
+const RETRY_MS = 3000;
+let retryTimer = 0, wasOpen = false, switchNow = false;
 function setConn(on, text, short) {
-  $('wsDot').classList.toggle('on', on); $('viewDot').classList.toggle('on', on);
+  $('viewDot').classList.toggle('on', on);
   $('wsText').textContent = text; $('viewConn').textContent = short;
-  $('connectBtn').textContent = on ? '끊기' : '연결';
 }
 const backend = FiveHome.createBackend({
   onMessage: m => process(m, 'ws'),
   onStatus: (status, url) => {
-    if (status === 'connecting') setConn(false, '연결하는 중…', '연결하는 중');
-    if (status === 'open') { setConn(true, `연결됨: ${url}`, '백엔드 연결됨'); log('sys', '백엔드 연결됨'); }
-    if (status === 'closed') { setConn(false, '연결 끊김: 백엔드가 실행 중인지, 주소가 맞는지 확인하세요', '백엔드 연결 안 됨'); log('sys', '백엔드 연결 종료'); }
+    if (status === 'connecting') setConn(false, `연결하는 중: ${url}`, wasOpen ? '다시 연결하는 중' : '연결하는 중');
+    if (status === 'open') { wasOpen = true; setConn(true, `연결됨: ${url}`, '백엔드 연결됨'); log('sys', '백엔드 연결됨', url); }
+    if (status === 'closed') {
+      setConn(false, `연결 안 됨: ${url} (백엔드 실행 여부와 주소를 확인하세요)`, '백엔드 연결 안 됨');
+      log('sys', '백엔드 연결 종료', url);
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => backend.connect(currentUrl), switchNow ? 0 : RETRY_MS);
+      switchNow = false;
+    }
   },
   onError: (text, data) => log('err', text, data),
 });
-$('wsUrl').value = FiveHome.backendUrl.load($('wsUrl').value);
-$('connectBtn').onclick = () => {
-  if (backend.isActive()) { backend.disconnect(); return; }
+let currentUrl = FiveHome.backendUrl.load($('wsUrl').value);
+$('wsUrl').value = currentUrl;
+function openBox(open) {
+  $('connBox').hidden = !open; $('connPill').setAttribute('aria-expanded', String(open));
+  if (open) { $('wsUrl').value = currentUrl; $('wsUrl').select(); }
+}
+$('connPill').onclick = () => openBox($('connBox').hidden);
+$('connClose').onclick = () => openBox(false);
+$('connBox').onkeydown = e => { if (e.key === 'Escape') openBox(false); };
+$('connBox').onsubmit = e => {
+  e.preventDefault();
   const url = $('wsUrl').value.trim();
-  FiveHome.backendUrl.save(url);
-  backend.connect(url);
+  if (!url) return;
+  currentUrl = url; FiveHome.backendUrl.save(url);
+  clearTimeout(retryTimer); wasOpen = false;
+  if (backend.isActive()) { switchNow = true; backend.disconnect(); } // 끊긴 직후 새 주소로 바로 연결
+  else backend.connect(currentUrl);
+  openBox(false);
 };
+backend.connect(currentUrl);
 
 /* ---------- 렌더 루프 ---------- */
 function resize() {
@@ -1606,7 +1590,7 @@ function tick() {
 }
 
 renderPanel(); refreshScene(); resize(); tick();
-log('sys', '시뮬레이터 준비됨. 기기 버튼을 누르거나 백엔드에 연결하세요.');
+log('sys', '시뮬레이터 준비됨');
 </script>
 </body>
 </html>
